@@ -10,8 +10,10 @@
 
 const SUPABASE_URL = 'https://shgvmnslmnekmgozfjtc.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_LH0JvrC3pToxvJ-wnpLm4Q_Bvu4FDVK'; // chave pública
-// Segredo da assinatura do cookie: um diferente em cada repositório (troque ao copiar).
-const SEGREDO = '-CSDClFIvsA2xNyNZ4YbVVVVW2fzCYY1N3SsSTAFv-mC';
+// Segredo da assinatura do cookie: fica SÓ na Vercel (Settings > Environment Variables >
+// DERS_PREVIA_SEGREDO, um texto aleatório de 32+ caracteres, diferente em cada site).
+// Nunca escreva o segredo aqui: o código vai para o GitHub. Sem a variável, o link do
+// cliente e a Área da DERS ficam desligados (o link direto continua abrindo).
 const TITULO = 'Prévia do site · Bird Pet Shop'; // aparece na prévia do link no WhatsApp
 const DESCRICAO = 'Prévia exclusiva preparada pela DERS. Toque para abrir.';
 // video.mp4 é o vídeo de venda: o link dele vai na mensagem ao cliente, então fica aberto.
@@ -31,8 +33,13 @@ function seguir() { return new Response(null, { headers: { 'x-middleware-next': 
 
 const enc = new TextEncoder();
 let chave;
+function segredo() {
+  const v = typeof process !== 'undefined' && process.env ? String(process.env.DERS_PREVIA_SEGREDO || '') : '';
+  return v.length >= 32 ? v : '';
+}
 async function assinar(txt) {
-  chave = chave || await crypto.subtle.importKey('raw', enc.encode((typeof process !== 'undefined' && process.env && process.env.DERS_PREVIA_SEGREDO) || SEGREDO), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  if (!segredo()) throw new Error('DERS_PREVIA_SEGREDO não configurado na Vercel');
+  chave = chave || await crypto.subtle.importKey('raw', enc.encode(segredo()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const s = new Uint8Array(await crypto.subtle.sign('HMAC', chave, enc.encode(txt)));
   return btoa(String.fromCharCode(...s)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -65,7 +72,7 @@ function json(d) { return new Response(JSON.stringify(d), { headers: { 'content-
 
 async function sessaoValida(req, host, nome) {
   const v = lerCookie(req, nome || COOKIE);
-  if (!v || v.indexOf('.') < 0) return null;
+  if (!v || v.indexOf('.') < 0 || !segredo()) return null;
   const [corpo, sig] = v.split('.');
   if (!igual(sig, await assinar(corpo))) return null;
   try {
@@ -98,16 +105,22 @@ function telaEntrar(erro) {
     `<form class="f" method="post" action="/__ders/entrar">${erro ? `<p class="e">${esc(erro)}</p>` : ''}
 <label>Usuário<input name="usuario" autocomplete="username" autocapitalize="none" required></label>
 <label>Senha<input name="senha" type="password" autocomplete="current-password" required></label>
+<label>Código do autenticador (se a verificação em duas etapas estiver ligada)<input name="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}"></label>
 <button type="submit">Entrar</button></form>`);
 }
 
+function temDuasEtapas(u) { return !!(u && Array.isArray(u.factors) && u.factors.some(x => x.status === 'verified')); }
+function nivelDoToken(t) { try { return JSON.parse(deB64(String(t).split('.')[1])).aal || ''; } catch (e) { return ''; } }
+
 async function entrar(req, url, host) {
+  if (!segredo()) return pagina(503, 'Área da DERS', 'Falta configurar o segredo DERS_PREVIA_SEGREDO na Vercel deste site.');
   if (req.method !== 'POST') return telaEntrar();
-  let usuario = '', senha = '', token = '', volta = '/';
+  let usuario = '', senha = '', token = '', volta = '/', codigo = '';
   try {
     const f = await req.formData();
     usuario = String(f.get('usuario') || '').trim().toLowerCase(); senha = String(f.get('senha') || '');
     token = String(f.get('token') || ''); volta = String(f.get('volta') || '/');
+    codigo = String(f.get('codigo') || '').replace(/\D/g, '').slice(0, 6);
   } catch (e) { }
   if (!/^\/(?!\/)/.test(volta)) volta = '/';
   try {
@@ -116,6 +129,8 @@ async function entrar(req, url, host) {
       const r = await fetch(SUPABASE_URL + '/auth/v1/user', { headers: { apikey: SUPABASE_KEY, authorization: 'Bearer ' + token } });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || DONOS.indexOf(String(d.email || '').toLowerCase()) < 0) return telaEntrar('Entre com o usuário e a senha do sistema.');
+      // Com a verificação em duas etapas ligada, a sessão do sistema precisa ter passado pelo código (aal2).
+      if (temDuasEtapas(d) && nivelDoToken(token) !== 'aal2') return telaEntrar('Entre com o usuário, a senha e o código do autenticador.');
     } else {
       const email = usuario.indexOf('@') > 0 ? usuario : usuario + '@' + DOMINIO_LOGIN;
       if (!usuario || !senha || DONOS.indexOf(email) < 0) return telaEntrar('Usuário ou senha incorretos.');
@@ -125,6 +140,15 @@ async function entrar(req, url, host) {
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.user || String(d.user.email || '').toLowerCase() !== email) return telaEntrar('Usuário ou senha incorretos.');
+      if (temDuasEtapas(d.user)) {
+        if (!/^\d{6}$/.test(codigo)) return telaEntrar('Digite também o código do app autenticador.');
+        const fator = d.user.factors.find(x => x.status === 'verified' && x.factor_type === 'totp');
+        const auth = { apikey: SUPABASE_KEY, authorization: 'Bearer ' + d.access_token, 'content-type': 'application/json' };
+        const c = await fetch(SUPABASE_URL + '/auth/v1/factors/' + fator.id + '/challenge', { method: 'POST', headers: auth, body: '{}' });
+        const cd = await c.json().catch(() => ({}));
+        const v = c.ok ? await fetch(SUPABASE_URL + '/auth/v1/factors/' + fator.id + '/verify', { method: 'POST', headers: auth, body: JSON.stringify({ challenge_id: cd.id, code: codigo }) }) : null;
+        if (!v || !v.ok) return telaEntrar('Código do autenticador incorreto.');
+      }
     }
   } catch (e) { return telaEntrar('Não deu para entrar agora. Tente de novo.'); }
   const seg = DIAS_DONA * 86400, corpo = b64(JSON.stringify({ h: host, e: Date.now() + seg * 1000, n: '' }));
@@ -169,6 +193,7 @@ export default async function middleware(req) {
   if (ROBOS.test(ua) && (codigo || modo === 'prototipo')) return previaRobo(url);
 
   if (codigo) {
+    if (!segredo()) return pagina(503, 'Não deu para abrir agora', 'Esta prévia está em manutenção. Peça um novo link a quem te enviou.');
     let r;
     try {
       const resp = await fetch(SUPABASE_URL + '/rest/v1/rpc/abrir_link_previa', {
