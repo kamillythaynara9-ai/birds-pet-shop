@@ -1,7 +1,9 @@
 // DERS · Proteção dos sites (protótipo, portfólio, no ar)
 // Roda na Vercel antes de qualquer arquivo do site. O modo vem do sistema DERS (modo_site):
-//   prototipo: sem link válido, nem a página, nem as fotos são entregues;
-//   portfolio: aberto para todos, com marca d'água DERS e barreiras contra copiar (protecao.js);
+//   portfolio (padrão): o link direto abre para todos, com marca d'água DERS e barreiras (protecao.js);
+//              o link do cliente (?acesso=) abre com o nome dele e tempo; quando acaba, aquele
+//              navegador vê "expirou" até no link direto;
+//   prototipo: mais fechado: sem link do cliente, nem a página, nem as fotos são entregues;
 //   livre:     site no ar do cliente, sem nenhuma proteção.
 // Link da pessoa: https://SITE/?acesso=CODIGO (gerado no sistema DERS).
 // O relógio começa na primeira abertura; quem confere é o Supabase (abrir_link_previa).
@@ -56,7 +58,7 @@ async function modoDoSite(host) {
     const v = r.ok ? await r.json() : null;
     if (MODOS.has(v)) { modoCache.set(host, { v, t: Date.now() }); return v; }
   } catch (e) { }
-  return c.v || 'prototipo'; // sem resposta: mantém o último modo; se não houver, protege
+  return c.v || 'portfolio'; // sem resposta: mantém o último modo; se não houver, portfólio
 }
 
 function json(d) { return new Response(JSON.stringify(d), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } }); }
@@ -150,26 +152,21 @@ export default async function middleware(req) {
   const dona = await sessaoValida(req, host, COOKIE_DONA);
   if (url.pathname === '/__ders/modo') {
     if (dona || modo === 'livre') return json({ modo: 'livre' });
-    if (modo === 'portfolio') return json({ modo });
     const s = await sessaoValida(req, host);
-    return json(s ? { modo, n: s.n || '', e: s.e } : { modo, bloqueado: true });
+    if (s) return json({ modo: 'prototipo', n: s.n || '', e: s.e }); // cliente com link: nome e tempo
+    return json(modo === 'portfolio' ? { modo } : { modo, bloqueado: true });
   }
-  if (modo === 'livre' || modo === 'portfolio') {
+
+  // Site no ar, ou a DERS logada: tudo livre, e o link do cliente não é gasto.
+  if (modo === 'livre' || dona) {
     if (!codigo) return seguir();
     url.searchParams.delete('acesso');
     return new Response(null, { status: 303, headers: { location: url.pathname + url.search, 'cache-control': 'no-store' } });
   }
 
-  // Daqui para baixo: modo protótipo.
-  // Robôs de prévia (WhatsApp, Instagram...) só recebem título e imagem, sem gastar o tempo da pessoa.
-  if (ROBOS.test(ua)) return previaRobo(url);
-
-  // A dona vê sempre, sem tempo e sem marca d'água, e não gasta o link do cliente.
-  if (dona) {
-    if (!codigo) return seguir();
-    url.searchParams.delete('acesso');
-    return new Response(null, { status: 303, headers: { location: url.pathname + url.search, 'cache-control': 'no-store' } });
-  }
+  // Robôs de prévia (WhatsApp, Instagram...): no link do cliente só recebem título e imagem,
+  // sem gastar o tempo dele; no protótipo fechado, sempre.
+  if (ROBOS.test(ua) && (codigo || modo === 'prototipo')) return previaRobo(url);
 
   if (codigo) {
     let r;
@@ -197,6 +194,13 @@ export default async function middleware(req) {
   }
 
   if (await sessaoValida(req, host)) return seguir();
+
+  if (modo === 'portfolio') {
+    // Link direto aberto para todos; só quem já teve link de cliente e o tempo acabou vê "expirou".
+    const docP = (req.headers.get('sec-fetch-dest') || '') === 'document' || /text\/html/.test(req.headers.get('accept') || '');
+    if (docP && lerCookie(req, 'ders_teve')) return EXPIROU();
+    return seguir();
+  }
 
   const doc = (req.headers.get('sec-fetch-dest') || '') === 'document' || /text\/html/.test(req.headers.get('accept') || '');
   if (!doc) return new Response('Prévia protegida', { status: 403, headers: { 'cache-control': 'no-store' } });
