@@ -10,8 +10,10 @@
 
 const SUPABASE_URL = 'https://shgvmnslmnekmgozfjtc.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_LH0JvrC3pToxvJ-wnpLm4Q_Bvu4FDVK'; // chave pública
-// Segredo da assinatura do cookie: um diferente em cada repositório (troque ao copiar).
-const SEGREDO = '-CSDClFIvsA2xNyNZ4YbVVVVW2fzCYY1N3SsSTAFv-mC';
+// Segredo da assinatura do cookie: fica SÓ na Vercel (Settings > Environment Variables >
+// DERS_PREVIA_SEGREDO, um texto aleatório de 32+ caracteres, diferente em cada site).
+// Nunca escreva o segredo aqui: o código vai para o GitHub. Sem a variável, o link do
+// cliente e a Área da DERS ficam desligados (o link direto continua abrindo).
 const TITULO = 'Prévia do site · Bird Pet Shop'; // aparece na prévia do link no WhatsApp
 const DESCRICAO = 'Prévia exclusiva preparada pela DERS. Toque para abrir.';
 // video.mp4 é o vídeo de venda: o link dele vai na mensagem ao cliente, então fica aberto.
@@ -31,8 +33,13 @@ function seguir() { return new Response(null, { headers: { 'x-middleware-next': 
 
 const enc = new TextEncoder();
 let chave;
+function segredo() {
+  const v = typeof process !== 'undefined' && process.env ? String(process.env.DERS_PREVIA_SEGREDO || '') : '';
+  return v.length >= 32 ? v : '';
+}
 async function assinar(txt) {
-  chave = chave || await crypto.subtle.importKey('raw', enc.encode((typeof process !== 'undefined' && process.env && process.env.DERS_PREVIA_SEGREDO) || SEGREDO), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  if (!segredo()) throw new Error('DERS_PREVIA_SEGREDO não configurado na Vercel');
+  chave = chave || await crypto.subtle.importKey('raw', enc.encode(segredo()), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const s = new Uint8Array(await crypto.subtle.sign('HMAC', chave, enc.encode(txt)));
   return btoa(String.fromCharCode(...s)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
@@ -65,7 +72,7 @@ function json(d) { return new Response(JSON.stringify(d), { headers: { 'content-
 
 async function sessaoValida(req, host, nome) {
   const v = lerCookie(req, nome || COOKIE);
-  if (!v || v.indexOf('.') < 0) return null;
+  if (!v || v.indexOf('.') < 0 || !segredo()) return null;
   const [corpo, sig] = v.split('.');
   if (!igual(sig, await assinar(corpo))) return null;
   try {
@@ -102,6 +109,7 @@ function telaEntrar(erro) {
 }
 
 async function entrar(req, url, host) {
+  if (!segredo()) return pagina(503, 'Área da DERS', 'Falta configurar o segredo DERS_PREVIA_SEGREDO na Vercel deste site.');
   if (req.method !== 'POST') return telaEntrar();
   let usuario = '', senha = '', token = '', volta = '/';
   try {
@@ -169,6 +177,7 @@ export default async function middleware(req) {
   if (ROBOS.test(ua) && (codigo || modo === 'prototipo')) return previaRobo(url);
 
   if (codigo) {
+    if (!segredo()) return pagina(503, 'Não deu para abrir agora', 'Esta prévia está em manutenção. Peça um novo link a quem te enviou.');
     let r;
     try {
       const resp = await fetch(SUPABASE_URL + '/rest/v1/rpc/abrir_link_previa', {
