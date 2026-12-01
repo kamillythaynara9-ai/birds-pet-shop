@@ -55,7 +55,11 @@ function lerCookie(req, nome) {
 // Modo do site, guardado por 30 s para não consultar o banco a cada foto.
 const MODOS = new Set(['prototipo', 'portfolio', 'livre']);
 const modoCache = new Map();
+// Modo travado neste site (30/11): a Birds fica fechada, só abre com o link do cliente ou para a DERS.
+// Para voltar a seguir o modo escolhido no sistema, deixe MODO_FIXO = ''.
+const MODO_FIXO = 'prototipo';
 async function modoDoSite(host) {
+  if (MODOS.has(MODO_FIXO)) return MODO_FIXO;
   const c = modoCache.get(host) || {};
   if (c.v && Date.now() - c.t < 30000) return c.v;
   try {
